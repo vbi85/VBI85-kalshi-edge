@@ -19,6 +19,9 @@ for line in open(".env.example"):
     if m and m.group(1) not in have:
         env += ("" if env.endswith("\n") else "\n") + line.rstrip("\n") + "\n"
         added.append(m.group(1))
+# Nov 30: forecast Weather to shadow ($0 at risk), Sports on (paper)
+env = re.sub(r"^SHADOW_STRATEGIES=mentions[ \t]*$", "SHADOW_STRATEGIES=mentions,weather", env, flags=re.M)
+env = re.sub(r"^ENABLED_STRATEGIES=weather,mentions[ \t]*$", "ENABLED_STRATEGIES=weather,mentions,sports", env, flags=re.M)
 # Nov 11: Mentions to shadow mode, money back to Weather
 env = re.sub(r"^WEATHER_BUDGET=(30|40)[ \t]*$", "WEATHER_BUDGET=50", env, flags=re.M)
 env = re.sub(r"^MENTIONS_BUDGET=(30|20)[ \t]*$", "MENTIONS_BUDGET=10", env, flags=re.M)
@@ -49,6 +52,22 @@ for code in ("CHI", "MIA", "LAX"):
         print(f"daily forecast check {code} {day}: high {nws.daily_high(code, day)}F")
     except Exception as e:
         print(f"DAILY FORECAST CHECK FAILED for {code}: {e} — tell Claude")
+PY
+# live check: sports odds key + Kalshi game markets
+venv/bin/python - <<'PY'
+from app import config
+from app.kalshi import KalshiClient
+if not config.ODDS_API_KEY:
+    print("sports check: no odds key yet -> run: bash deploy/set-odds-key.sh")
+c = KalshiClient()
+for lg in config.SPORTS_LEAGUES:
+    s = config.SPORTS_SERIES.get(lg)
+    try:
+        ms = c.markets(series_ticker=s, status="open", max_pages=2)
+        print(f"sports check {lg}: {len(ms)} open Kalshi game markets ({s})" +
+              (f", e.g. {ms[0]['ticker']} = {ms[0].get('yes_sub_title')}" if ms else " — if 0 on a game day, tell Claude"))
+    except Exception as e:
+        print(f"SPORTS CHECK FAILED for {lg}: {e} — tell Claude")
 PY
 # live check: can we read Kalshi's order book? (if not, paper trading would silently stop)
 venv/bin/python - <<'PY'

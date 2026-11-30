@@ -37,8 +37,8 @@ MAX_OPEN_EXPOSURE = _f("MAX_OPEN_EXPOSURE", 60)   # dollars at risk across all o
 # Each strategy gets its own slice so one can't starve the other (weather used $59.86 of $60
 # on Nov 10 and Mentions never got a dollar).
 STRATEGY_BUDGET = {"weather": _f("WEATHER_BUDGET", 50), "mentions": _f("MENTIONS_BUDGET", 10),
-                   "sports": _f("SPORTS_BUDGET", 0)}
-DAILY_LOSS_LIMIT = _f("DAILY_LOSS_LIMIT", 20)     # stop opening trades for the day after this
+                   "sports": _f("SPORTS_BUDGET", 50)}
+DAILY_LOSS_LIMIT = _f("DAILY_LOSS_LIMIT", 20)     # per strategy: stop ITS new trades for the day after this
 KELLY_FRACTION = _f("KELLY_FRACTION", 0.25)       # quarter-Kelly sizing
 
 # ---- Edge rules ---------------------------------------------------------
@@ -84,12 +84,34 @@ MENTION_MAX_PER_TRADE = _f("MENTION_MAX_PER_TRADE", 5)  # half size: weakest dat
 MENTION_MIN_EDGE = _f("MENTION_MIN_EDGE", 0.10)
 MENTION_REFRESH_HOURS = _f("MENTION_REFRESH_HOURS", 6)  # re-find active series / history this often
 
-# Shadow strategies keep scanning and get graded, but put $0 at risk (Mentions since Nov 11:
-# its odds were ~2x less accurate than the market's).
-SHADOW_STRATEGIES = [s.strip() for s in os.getenv("SHADOW_STRATEGIES", "mentions").split(",") if s.strip()]
+# ---- Sports model -------------------------------------------------------
+# Kalshi game-winner prices vs the sportsbooks' vig-free consensus (The Odds API, free tier).
+ODDS_API_KEY = os.getenv("ODDS_API_KEY", "").strip()
+# Up to 10 named books = 1 credit per call. Pinnacle is the sharpest line in the world.
+ODDS_BOOKMAKERS = [b.strip() for b in os.getenv(
+    "ODDS_BOOKMAKERS", "pinnacle,draftkings,fanduel,betmgm,williamhill_us,betrivers,bovada,betonlineag,lowvig,fanatics"
+).split(",") if b.strip()]
+ODDS_RESERVE = _i("ODDS_RESERVE", 20)                  # credits never spent (safety margin)
+ODDS_EVENTS_MINUTES = _i("ODDS_EVENTS_MINUTES", 60)    # re-read the free game schedule this often
+ODDS_MAX_AGE_MIN = _f("ODDS_MAX_AGE_MIN", 30)          # never ENTER on odds older than this
+PINNACLE_WEIGHT = _f("PINNACLE_WEIGHT", 3)             # sharp book counts 3x in the consensus
+SPORTS_LEAGUES = [s.strip().upper() for s in os.getenv("SPORTS_LEAGUES", "NBA,NFL").split(",") if s.strip()]
+SPORTS_SERIES = {"NBA": os.getenv("SPORTS_SERIES_NBA", "KXNBAGAME"),
+                 "NFL": os.getenv("SPORTS_SERIES_NFL", "KXNFLGAME")}
+SPORTS_MIN_EDGE = _f("SPORTS_MIN_EDGE", 0.06)          # 6c+ under the consensus, after fees
+SPORTS_MIN_BOOKS = _i("SPORTS_MIN_BOOKS", 3)
+SPORTS_MAX_BOOK_SPREAD = _f("SPORTS_MAX_BOOK_SPREAD", 0.05)   # books 5+ pts apart = news/line moving: skip
+SPORTS_WINDOW_HOURS = _f("SPORTS_WINDOW_HOURS", 4)     # only look at games starting within this
+SPORTS_STOP_MINUTES = _f("SPORTS_STOP_MINUTES", 10)    # no entries this close to start
+SPORTS_POLL_MINUTES = _f("SPORTS_POLL_MINUTES", 40)    # at most one paid odds snapshot per league per this
+
+# Shadow strategies keep scanning and get graded, but put $0 at risk.
+# Mentions since Nov 11 (odds less accurate than the market's); forecast Weather since Nov 30
+# (17 days, -$138.70, market more accurate than the model over 280 settled).
+SHADOW_STRATEGIES = [s.strip() for s in os.getenv("SHADOW_STRATEGIES", "mentions,weather").split(",") if s.strip()]
 
 ENABLED_STRATEGIES = [s.strip() for s in os.getenv(
-    "ENABLED_STRATEGIES", "weather,mentions").split(",") if s.strip()]
+    "ENABLED_STRATEGIES", "weather,mentions,sports").split(",") if s.strip()]
 
 # ---- Loop ---------------------------------------------------------------
 LOOP_MINUTES = _i("LOOP_MINUTES", 10)

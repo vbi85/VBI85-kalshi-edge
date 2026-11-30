@@ -75,6 +75,16 @@ def card(p):
         if obs:
             extra.append(f"already hit {obs.group(1)}°F today")
         c["extra"] = " · ".join(extra)
+    elif p["strategy"] == "sports":
+        from .strategies.sports import team_label
+        parts = (p["title"] or p["ticker"]).split(" · ")
+        team = team_label(p)
+        c["head"] = " · ".join(parts[:2])
+        c["what"] = parts[2] if len(parts) > 2 else ""
+        c["bet"] = f"{team} WIN" if p["side"] == "yes" else f"{team} LOSE"
+        books = re.search(r"books=(\d+)", notes)
+        c["odds"] = (f'sportsbooks {p["model_prob"] * 100:.0f}% vs Kalshi {(p["market_prob"] or 0) * 100:.0f}%')
+        c["extra"] = f"consensus of {books.group(1)} sportsbooks" if books else ""
     else:
         word = re.search(r'"(.+?)" said (\d+)/(\d+)', notes)
         c["head"] = p["title"] or p["ticker"]

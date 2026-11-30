@@ -30,3 +30,7 @@ class Strategy:
     def fair_value(self, position, market):
         """Our current probability that the position's side wins, or None if unknown."""
         return None
+
+    def hold_to_settle(self, position, market):
+        """True = make no exit decisions, just wait for the result (e.g. a game in progress)."""
+        return False

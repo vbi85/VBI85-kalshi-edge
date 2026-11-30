@@ -393,7 +393,7 @@ def test_cheap_bets_capped():
 def test_strategy_budgets():
     from app import risk
     real_today = risk.realized_today
-    risk.realized_today = lambda mode, path=None: 0.0        # isolate from earlier tests' fake losses
+    risk.realized_today = lambda mode, path=None, strategy=None: 0.0        # isolate from earlier tests' fake losses
     db.insert_position(dict(mode="paper", strategy="weather", ticker="W-FULL", event_ticker="E-WFULL",
                             title="t", side="yes", count=130, entry_price=0.40, entry_fee=0.5,
                             model_prob=0.6, market_prob=0.4, edge=0.1, opened_at=db.now(), status="open",
@@ -452,6 +452,161 @@ def test_live_gate_is_per_strategy():
     assert gate.mode_for("weather") == "paper"              # armed, but no strategy has earned it
     assert gate.mode_for("mentions") == "paper"
     db.set_setting("mode", "paper")
+
+
+# ---------------- Sports ----------------
+def _game(start, home="Boston Celtics", away="Los Angeles Lakers", p_home=0.62):
+    """Sportsbook game with 4 books around p_home (Pinnacle exactly on it)."""
+    def book(key, ph):
+        vig = 1.045
+        return {"key": key, "last_update": start.isoformat(), "markets": [{"key": "h2h", "outcomes": [
+            {"name": home, "price": round(1 / (ph * vig), 3)},
+            {"name": away, "price": round(1 / ((1 - ph) * vig), 3)}]}]}
+    return {"id": "g1", "commence_time": start.isoformat().replace("+00:00", "Z"), "home_team": home,
+            "away_team": away, "bookmakers": [book("pinnacle", p_home), book("draftkings", p_home + 0.01),
+                                              book("fanduel", p_home - 0.01), book("betmgm", p_home)]}
+
+
+class FakeBook:
+    def __init__(self, games):
+        self.games, self.age = games, 5.0
+
+    def refresh(self, league, now=None):
+        return (self.games if league == "NBA" else None), 0
+
+    def snapshot_age_minutes(self, league):
+        return self.age if league == "NBA" else None
+
+
+class FakeSportsClient:
+    can_trade = False
+
+    def __init__(self, start, bos_ask=53):
+        day = start.astimezone(__import__("zoneinfo").ZoneInfo("America/New_York"))
+        self.ev = "KXNBAGAME-" + day.strftime("%y%b%d").upper() + "LALBOS"
+        self.ms = {}
+        for code, sub, ask in (("BOS", "Boston", bos_ask), ("LAL", "Los Angeles L", 100 - bos_ask - 1)):
+            t = f"{self.ev}-{code}"
+            self.ms[t] = {"ticker": t, "event_ticker": self.ev, "title": "Los Angeles L at Boston Winner?",
+                          "yes_sub_title": sub, "yes_ask": ask, "yes_bid": ask - 1, "no_ask": 100 - ask + 1,
+                          "no_bid": 100 - ask, "volume": 5000, "status": "active"}
+
+    def markets(self, series_ticker=None, **k):
+        return list(self.ms.values()) if series_ticker == "KXNBAGAME" else []
+
+    def market(self, t):
+        return self.ms[t]
+
+    def orderbook(self, t, depth=30):
+        return fake_book(self.ms[t])
+
+
+def test_devig_and_consensus():
+    from app import odds
+    assert abs(odds.devig_two_way(1.80, 2.10) - (1 / 1.8) / (1 / 1.8 + 1 / 2.1)) < 1e-12
+    start = datetime.now(timezone.utc) + timedelta(hours=2)
+    p, n, spread, _ = odds.consensus(_game(start), "Boston Celtics")
+    assert n == 4 and abs(p - 0.62) < 0.005 and spread < 0.03, (p, n, spread)
+    p2, *_ = odds.consensus(_game(start), "Los Angeles Lakers")
+    assert abs(p + p2 - 1) < 1e-9
+    print(f"consensus Boston {p:.3f}, Lakers {p2:.3f}, 4 books")
+
+
+def test_team_matching():
+    from app import teams
+    assert teams.team_for("NBA", {"ticker": "KXNBAGAME-26JAN16LALBOS-BOS", "yes_sub_title": "Boston"}) == "Boston Celtics"
+    assert teams.team_for("NBA", {"ticker": "KXNBAGAME-26JAN16LALBOS-LAL", "yes_sub_title": "Los Angeles L"}) == "Los Angeles Lakers"
+    assert teams.by_name("NBA", "Los Angeles") is None                      # ambiguous city alone
+    assert teams.by_name("NFL", "New York J") == "New York Jets"
+    assert teams.by_name("NBA", "Trail Blazers") == "Portland Trail Blazers"
+    # code and name disagree -> refuse
+    assert teams.team_for("NBA", {"ticker": "X-BOS", "yes_sub_title": "Miami"}) is None
+
+
+def test_sports_paper_cycle():
+    from app.strategies import sports
+    from app import risk
+    start = datetime.now(timezone.utc) + timedelta(hours=2)
+    old_key, config.ODDS_API_KEY = config.ODDS_API_KEY, "test"
+    real_today = risk.realized_today
+    risk.realized_today = lambda mode, path=None, strategy=None: 0.0
+    try:
+        fc = FakeSportsClient(start, bos_ask=53)          # books say Boston 62%, Kalshi sells 53c
+        st = sports.SportsStrategy(book=FakeBook([_game(start)]))
+        n = engine.run_once(fc, [st])
+        assert n == 1, n
+        pos = [p for p in db.open_positions("paper") if p["strategy"] == "sports"][0]
+        print("sports opened:", pos["ticker"], pos["side"], pos["count"], pos["entry_price"], pos["notes"])
+        assert pos["ticker"].endswith("-BOS") and pos["side"] == "yes"
+        assert engine.run_once(fc, [st]) == 0                       # one bet per game
+        # Kalshi catches up to the books before tip-off -> sell, edge captured
+        m = fc.ms[pos["ticker"]]
+        m["yes_bid"], m["yes_ask"] = 63, 64
+        engine.run_once(fc, [st])
+        p = [r for r in db.all_positions("paper") if r["id"] == pos["id"]][0]
+        assert p["status"] == "closed" and p["exit_reason"] == "caught_up" and p["pnl"] > 0, p
+        print("sports caught up, P&L:", p["pnl"])
+        # stale odds: no new entries
+        fc2 = FakeSportsClient(start + timedelta(days=1), bos_ask=50)
+        fb = FakeBook([_game(start + timedelta(days=1))])
+        fb.age = config.ODDS_MAX_AGE_MIN + 1
+        st2 = sports.SportsStrategy(book=fb)
+        assert engine.run_once(fc2, [st2]) == 0
+        # game already started: no entries
+        fc3 = FakeSportsClient(start - timedelta(hours=2, minutes=30), bos_ask=50)
+        st3 = sports.SportsStrategy(book=FakeBook([_game(start - timedelta(hours=2, minutes=30))]))
+        assert engine.run_once(fc3, [st3]) == 0
+        # books disagree by 8 points: skip
+        g = _game(start + timedelta(days=2))
+        g["bookmakers"][1]["markets"][0]["outcomes"][0]["price"] = 1.35
+        fc4 = FakeSportsClient(start + timedelta(days=2), bos_ask=50)
+        assert engine.run_once(fc4, [sports.SportsStrategy(book=FakeBook([g]))]) == 0
+    finally:
+        config.ODDS_API_KEY = old_key
+        risk.realized_today = real_today
+
+
+def test_sports_holds_once_game_starts():
+    from app.strategies import sports
+    start = datetime.now(timezone.utc) - timedelta(minutes=30)          # tipped off 30 min ago
+    fc = FakeSportsClient(start, bos_ask=30)                            # Boston down big, price crashed
+    t = next(iter(fc.ms))
+    pid = db.insert_position(dict(mode="paper", strategy="sports", ticker=t, event_ticker=fc.ev,
+                                  title="NBA · x", side="yes", count=10, entry_price=0.53, entry_fee=0.18,
+                                  model_prob=0.62, market_prob=0.53, edge=0.07, opened_at=db.now(),
+                                  status="open", notes=f"team=Boston_Celtics books=4 start={start.isoformat()}"))
+    st = sports.SportsStrategy(book=FakeBook([]))                       # fresh process: start read from notes
+    engine.manage(fc, engine.PaperBroker(fc), [st], "paper")
+    p = [r for r in db.all_positions("paper") if r["id"] == pid][0]
+    assert p["status"] == "open", p                                     # no stop-out on in-game swings
+    fc.ms[t]["result"] = "no"
+    engine.manage(fc, engine.PaperBroker(fc), [st], "paper")
+    p = [r for r in db.all_positions("paper") if r["id"] == pid][0]
+    assert p["status"] == "closed" and p["exit_reason"] == "settled"
+    print("in-game: held to result, P&L", p["pnl"])
+
+
+def test_odds_credit_pacing():
+    from app import odds
+    now = datetime(2026, 12, 1, tzinfo=timezone.utc)                    # 31 days left
+    assert odds.daily_allowance(500, now) == (500 - config.ODDS_RESERVE) // 31
+    assert odds.daily_allowance(10, now) == 0                            # reserve is never spent
+    late = datetime(2026, 12, 31, tzinfo=timezone.utc)
+    assert odds.daily_allowance(200, late) == 180                        # leftovers usable on the last day
+
+
+def test_daily_loss_limit_is_per_strategy():
+    from app import risk
+    today = db.now()
+    pid = db.insert_position(dict(mode="paper", strategy="weather", ticker="W-LOSS", event_ticker="E-WLOSS",
+                                  title="t", side="yes", count=100, entry_price=0.40, entry_fee=0.0,
+                                  model_prob=0.6, market_prob=0.4, edge=0.1, opened_at=today, status="closed",
+                                  closed_at=today, pnl=-40.0, outcome=0, notes=""))
+    assert risk.can_open("E-X1", "paper", strategy="weather")[0] is False
+    ok, why = risk.can_open("E-X2", "paper", strategy="sports")
+    assert ok, why                                                       # weather's bad day doesn't stop sports
+    with db.conn() as c:
+        c.execute("DELETE FROM positions WHERE id=?", (pid,))
 
 
 if __name__ == "__main__":

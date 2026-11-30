@@ -76,11 +76,13 @@ def _manage_one(client, broker, by_name, p, path=None):
         won = 1 if res == p["side"] else 0
         _close(p, 1.0 if won else 0.0, 0.0, "settled", outcome=won, path=path)
         return
+    strat = by_name.get(p["strategy"])
+    if strat and strat.hold_to_settle(p, m):
+        return
     yb, ya, nb, na = quotes(m)
     bid = yb if p["side"] == "yes" else nb
     if not bid:
         return
-    strat = by_name.get(p["strategy"])
     try:
         fv = strat.fair_value(p, m) if strat else None
     except Exception as e:                     # e.g. weather service down for this city

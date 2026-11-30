@@ -29,10 +29,14 @@ def room(mode, path=None, strategy=None):
     return min(config.STRATEGY_BUDGET[strategy] - mine, config.MAX_OPEN_EXPOSURE - others - mine)
 
 
-def realized_today(mode, path=None):
+def realized_today(mode, path=None, strategy=None):
+    """Today's realized P&L. Per strategy: Weather's bad day must not stop Sports, and
+    leftover OLD MODEL trades closing today don't count against anyone."""
     today = datetime.now(timezone.utc).date().isoformat()
     return sum((p["pnl"] or 0) for p in db.all_positions(mode, path)
-               if p["status"] != "open" and (p["closed_at"] or "").startswith(today))
+               if p["status"] != "open" and (p["closed_at"] or "").startswith(today)
+               and (strategy is None or p["strategy"] == strategy)
+               and "MODEL-V1" not in (p["notes"] or "") and "PRE-CAP" not in (p["notes"] or ""))
 
 
 def size(model_prob, price, mode, path=None, cap=None, strategy=None):
@@ -58,8 +62,8 @@ def size(model_prob, price, mode, path=None, cap=None, strategy=None):
 
 def can_open(event_ticker, mode, path=None, strategy=None):
     """Returns (ok, reason)."""
-    if realized_today(mode, path) <= -config.DAILY_LOSS_LIMIT:
-        return False, "daily loss limit hit"
+    if realized_today(mode, path, strategy) <= -config.DAILY_LOSS_LIMIT:
+        return False, f"{strategy or 'overall'} daily loss limit hit"
     if room(mode, path, strategy) < 1:
         return False, f"{strategy or 'overall'} budget full"
     if any(p["event_ticker"] == event_ticker for p in db.all_positions(mode, path)):
