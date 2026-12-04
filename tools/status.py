@@ -15,7 +15,7 @@ for svc in ("kalshi-edge-bot", "kalshi-edge-dash"):
 print(f"last scan: {(db.get_setting('last_run') or 'never')[:16]} UTC   mode: {db.get_setting('mode', config.MODE)}")
 print(f"odds key: {'SET' if config.ODDS_API_KEY else 'MISSING (bash deploy/set-odds-key.sh)'}   "
       f"credits left: {db.get_setting('odds_remaining', 'n/a')}   shadow: {','.join(config.SHADOW_STRATEGIES)}")
-print(f"paper bankroll: ${risk.bankroll('paper'):.2f}   open at risk: ${risk.open_exposure('paper'):.2f}")
+print(f"paper bankroll (all strategies): ${risk.bankroll('paper'):.2f}   open at risk: ${risk.open_exposure('paper'):.2f}")
 
 since = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
 rows = db.all_positions("paper")
@@ -23,7 +23,8 @@ for name in config.ENABLED_STRATEGIES:
     s = gate.stats("paper", name)
     recent = [r for r in rows if r["strategy"] == name and r["status"] != "open" and (r["closed_at"] or "") >= since]
     wins = sum(1 for r in recent if (r["pnl"] or 0) > 0)
-    print(f"\n{name.upper()}: {s['trades']} trades ({s['open']} open), P&L ${s['pnl']:+.2f}, "
+    print(f"\n{name.upper()} (own pot ${risk.bankroll('paper', strategy=name):.2f}): "
+          f"{s['trades']} trades ({s['open']} open), P&L ${s['pnl']:+.2f}, "
           f"win rate {(s['win_rate'] or 0):.0%}")
     print(f"  last 3 days: {len(recent)} closed, {wins} won, ${sum(r['pnl'] or 0 for r in recent):+.2f}")
     if name in config.SHADOW_STRATEGIES:

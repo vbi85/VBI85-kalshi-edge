@@ -56,6 +56,8 @@ class SportsStrategy(Strategy):
     def __init__(self, book=None):
         self.book = book or OddsBook()
         self.fair = {}           # ticker -> (prob YES, start time)
+        self._reported = {}      # league -> snapshot age we last summarized
+        self._seen = {}          # league -> stats for the current snapshot
 
     def leagues(self):
         return [lg for lg in config.SPORTS_LEAGUES if lg in config.SPORTS_SERIES]
@@ -86,17 +88,36 @@ class SportsStrategy(Strategy):
             by_event = {}
             for m in markets:
                 by_event.setdefault(m.get("event_ticker"), []).append(m)
+            self._seen[league] = {"matched": 0, "unmatched": 0, "in_window": 0, "best": None}
             for ev, ms in by_event.items():
                 best = self._evaluate(league, ev, ms, games, now, fresh=age <= config.ODDS_MAX_AGE_MIN)
                 if best:
                     out.append(best)
+            self._summarize(league, age)
         return out
 
+    def _summarize(self, league, age):
+        """One log line per new odds snapshot: games matched, how close Kalshi is to the books."""
+        if age > config.LOOP_MINUTES + 1 or self._reported.get(league) == round(age):
+            return
+        if league in self._reported and age >= self._reported[league]:
+            return
+        self._reported[league] = round(age)
+        s = self._seen[league]
+        b = s["best"]
+        gap = (f"biggest gap {b[0]*100:+.0f}c after fees ({b[1]}); need +{config.SPORTS_MIN_EDGE*100:.0f}c"
+               if b else "no priced games in window")
+        db.log(f"sports {league}: {s['matched']} Kalshi games matched to books "
+               f"({s['unmatched']} not), {s['in_window']} start within {config.SPORTS_WINDOW_HOURS:g}h, {gap}")
+
     def _evaluate(self, league, ev, markets, games, now, fresh=True):
+        seen = self._seen.setdefault(league, {"matched": 0, "unmatched": 0, "in_window": 0, "best": None})
         game, names = match_game(league, markets, games, ev)
         if game is None:
+            seen["unmatched"] += 1
             db.log_once(f"sp-match:{ev}", f"sports {ev}: skipped, {names}")
             return None
+        seen["matched"] += 1
         start = parse_time(game["commence_time"])
         probs = {}
         for t, team in names.items():
@@ -115,6 +136,7 @@ class SportsStrategy(Strategy):
         mins_to_start = (start - now).total_seconds() / 60
         if mins_to_start < config.SPORTS_STOP_MINUTES or mins_to_start > config.SPORTS_WINDOW_HOURS * 60:
             return None
+        seen["in_window"] += 1
         best = None
         for m in markets:
             if m.get("result") or (m.get("status") or "active") not in ("active", "open"):
@@ -127,6 +149,8 @@ class SportsStrategy(Strategy):
                 if ask is None or not (config.MIN_PRICE <= ask <= config.MAX_PRICE):
                     continue
                 edge = prob - (ask + taker_fee(ask, 10) / 10)
+                if seen["best"] is None or edge > seen["best"][0]:
+                    seen["best"] = (edge, f"{names[m['ticker']]} {side.upper()} @ {ask*100:.0f}c vs books {prob*100:.0f}%")
                 if edge < config.SPORTS_MIN_EDGE:
                     continue
                 mid = (ask + bid) / 2 if bid is not None else ask

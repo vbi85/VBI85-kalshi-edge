@@ -6,9 +6,13 @@ from . import config, db
 from .fees import taker_fee
 
 
-def bankroll(mode, path=None):
-    """Paper bankroll = starting stake + realized P&L."""
-    realized = sum((p["pnl"] or 0) for p in db.all_positions(mode, path) if p["status"] != "open")
+def bankroll(mode, path=None, strategy=None):
+    """Paper bankroll = starting stake + realized P&L.
+    With `strategy`: that strategy's own paper pot, so a new strategy (Sports) isn't sized off
+    the losses of a retired one. Weather + Mentions lost $200.27 together by Dec 3, which made the
+    shared bankroll negative and quietly sized every Sports bet to 0 contracts."""
+    realized = sum((p["pnl"] or 0) for p in db.all_positions(mode, path)
+                   if p["status"] != "open" and (strategy is None or p["strategy"] == strategy))
     return config.PAPER_BANKROLL + realized
 
 
@@ -50,7 +54,7 @@ def size(model_prob, price, mode, path=None, cap=None, strategy=None):
     if price < config.CHEAP_PRICE:
         cap = min(cap, config.CHEAP_MAX_STAKE)      # longshots: small stake, held to the result
     stake = min(cap,
-                kelly * config.KELLY_FRACTION * bankroll(mode, path),
+                kelly * config.KELLY_FRACTION * bankroll(mode, path, strategy),
                 room(mode, path, strategy))
     if stake <= 0:
         return 0

@@ -609,6 +609,18 @@ def test_daily_loss_limit_is_per_strategy():
         c.execute("DELETE FROM positions WHERE id=?", (pid,))
 
 
+def test_new_strategy_not_starved_by_old_losses():
+    from app import risk
+    pid = db.insert_position(dict(mode="paper", strategy="weather", ticker="W-BUST", event_ticker="E-WBUST",
+                                  title="t", side="yes", count=500, entry_price=0.45, entry_fee=0.0,
+                                  model_prob=0.6, market_prob=0.4, edge=0.1, opened_at="2026-11-01T00:00:00+00:00",
+                                  status="closed", closed_at="2026-11-01T00:00:00+00:00", pnl=-250.0, outcome=0, notes=""))
+    assert risk.bankroll("paper") < 0                       # weather blew through the shared $200
+    assert risk.size(0.62, 0.53, "paper", strategy="sports") > 0   # sports still sizes off its own pot
+    with db.conn() as c:
+        c.execute("DELETE FROM positions WHERE id=?", (pid,))
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
